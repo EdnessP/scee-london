@@ -1,4 +1,4 @@
-// Written by Edness   2024-07-13 - 2026-05-25
+// Written by Edness   2024-07-13 - 2026-12-25
 #ifndef _DECRYPT_H_
 #define _DECRYPT_H_
 #include <stdint.h>
@@ -22,10 +22,30 @@
 #define rsa_sign(msg, exp, mod) mpModExp(msg, msg, exp, mod, KS_CHUNKS)
 #define rsa_verify(msg, exp, mod) mpModExp(msg, msg, exp, mod, KS_CHUNKS)
 
+typedef union {
+    uint32_t raw[KS_CHUNKS];
+    struct {
+        uint32_t unk_0x00;          // 0x00~0x04
+        uint32_t unk_0x04[0x17];    // 0x04~0x60
+        uint32_t ks_hash[5];        // 0x60~0x74
+        uint32_t unk_0x74[4];       // 0x74~0x84
+        uint32_t file_hash[5];      // 0x84~0x98
+        uint32_t unk_0x98;          // 0x98~0x9C
+        uint32_t blank_hash[5];     // 0x9C~0xB0
+        uint32_t unk_0xB0;          // 0xB0~0xB4
+        uint32_t xtea_key[4];       // 0xB4~0xC4
+        uint32_t psid_hash[5];      // 0xC4~0xD8
+        uint32_t unk_0xD8[4];       // 0xD8~0xE8
+        uint32_t unk_0xE8[4];       // 0xE8~0xF8
+        uint32_t version;           // 0xF8~0xFC
+        uint32_t sdrm;              // 0xFC~x100
+    };
+} ks_t;
+
 typedef struct {
     uint32_t psid[4]; // OpenPSID keystore key
     uint32_t drm_key[4]; // final .PKG.DRM key
-    uint32_t keystore[KS_CHUNKS];
+    ks_t keystore;
     bool has_psid;
     FILE *fp;
 } drm_t;
@@ -224,10 +244,12 @@ static inline void hash_keystore(sha_t *sha, uint32_t *keystore) {
 
 
 // hashes ~0.5% of the file but in a pretty interesting pattern
-static bool hash_file(sha_t *sha, FILE *fp, int64_t file_size) {
-    int64_t hash_size;
+static bool hash_file(sha_t *sha, FILE *fp, bool has_ks) {
+    int64_t hash_size, file_size;
 
     sha1_init_fp(sha);
+    file_size = get_filesize(fp);
+    if (has_ks) file_size -= 0x100;
     fseek(fp, 0x0, SEEK_SET);
     hash_size = min(0x10000, file_size);
     if (!sha1_update_fp(sha, fp, hash_size))
@@ -271,18 +293,18 @@ static bool decrypt_keystore(drm_t *drm) {
     sha_t sha;
 
     // skip RSA decryption if it was only dumped reencrypted without signing
-    if (drm->keystore[0x3F] != ID_SDRM) {
+    if (drm->keystore.sdrm != ID_SDRM) {
         uint32_t exponent[KS_CHUNKS] = {0x10001};
 
-        reverse_keystore(drm->keystore);
+        reverse_keystore(drm->keystore.raw);
 
         // verify (decrypt) signed keystore
-        rsa_verify(drm->keystore, exponent, rsa_modulus);
+        rsa_verify(drm->keystore.raw, exponent, rsa_modulus);
 
         // should have an SDRM header id if successfully decrypted (validated later)
         //if (keystore[0x00] != ID_SDRM || keystore[0x13] || keystore[0x3F])
         //    return false;
-        reverse_keystore(drm->keystore);
+        reverse_keystore(drm->keystore.raw);
     }
 
     // 0x00~0x04: 00000000 (007F0000 in universal DLC, other values for PKD?) flags/state?
@@ -303,23 +325,23 @@ static bool decrypt_keystore(drm_t *drm) {
 
     // is 0x3E keystore version? (v1.06 -512?) the game has code for various versions but only
     // v1.06 is ever used? <1.00 (00xxA000), 1.00 (0100A000), 1.05 (0105FE00), 1.06 (0106FE00)
-    if (drm->keystore[0x3F] != ID_SDRM || drm->keystore[0x3E] != 0x00FE0601) // || drm->keystore[0x2C] || drm->keystore[0x00]
+    if (drm->keystore.sdrm != ID_SDRM || drm->keystore.version != 0x00FE0601) // || drm->keystore[0x2C] || drm->keystore[0x00]
         return false;
 
     // verify SHA-1 of the whole keystore block (v1.06 variant)
-    hash_keystore(&sha, drm->keystore);
-    if (!sha1_compare(&sha, &drm->keystore[0x18])) // 0x60~0x74
+    hash_keystore(&sha, drm->keystore.raw);
+    if (!sha1_compare(&sha, drm->keystore.ks_hash)) // 0x60~0x74
         return false;
 
     // verify SHA-1 of the PSID (all 0 if universal - not signed to one system, which does rarely occur)
     // (also of note is a later function that derives the final XTEA key checks if this isn't -1 either,
     // so psid_hash in that case should be initialised to -1 as well, but during init only all 0 passes)
-    if (drm->keystore[0x31] || drm->keystore[0x32] || drm->keystore[0x33] || drm->keystore[0x34] || drm->keystore[0x35]) {
+    if (drm->keystore.psid_hash[0] || drm->keystore.psid_hash[1] || drm->keystore.psid_hash[2] || drm->keystore.psid_hash[3] || drm->keystore.psid_hash[4]) {
         sha1_32(&sha, drm->psid, 0x4); // PSID single pass hash is used for XTEA key decryption
         sha1_copy(&sha, psid_hash);
         // hashes the result again for v0.05+ (not v1.05+, typo/bug?)
         sha1_32(&sha, psid_hash, 0x5); // PSID double pass hash is stored in the keystore block
-        if (!sha1_compare(&sha, &drm->keystore[0x31])) // 0xC4~0xD8
+        if (!sha1_compare(&sha, drm->keystore.psid_hash)) // 0xC4~0xD8
             return false;
     }
 
@@ -328,19 +350,19 @@ static bool decrypt_keystore(drm_t *drm) {
     // at 0x9C [0x27], might as well just use that (and hope for the best)
     // (almost identical to the function to hash the file for 0x84 [0x21])
     sha1_init_32(&sha); sha1_end_32(&sha);
-    if (!sha1_compare(&sha, &drm->keystore[0x27])) // 0x9C~0xB0
+    if (!sha1_compare(&sha, drm->keystore.blank_hash)) // 0x9C~0xB0
         return false;
 
     // verify SHA-1 of the actual file data
-    if (!hash_file(&sha, drm->fp, get_filesize(drm->fp) - 0x100) ||
-        !sha1_compare(&sha, &drm->keystore[0x21])) // 0x84~0x98
+    if (!hash_file(&sha, drm->fp, true) ||
+        !sha1_compare(&sha, drm->keystore.file_hash)) // 0x84~0x98
         return false;
     // the file hash both from the SHA-1 state and at 0x84 are
     // used to XOR the final XTEA key which cancels itself out
-    //drm->keystore[0x2D] ^= sha.hash[0] ^ drm->keystore[0x21]; // 0xB4~0xC4; 0x84~0x94
-    //drm->keystore[0x2E] ^= sha.hash[1] ^ drm->keystore[0x22];
-    //drm->keystore[0x2F] ^= sha.hash[2] ^ drm->keystore[0x23];
-    //drm->keystore[0x30] ^= sha.hash[3] ^ drm->keystore[0x24];
+    //drm->keystore.xtea_key[0] ^= sha.hash[0] ^ drm->keystore.file_hash[0]; // 0xB4~0xC4; 0x84~0x94
+    //drm->keystore.xtea_key[1] ^= sha.hash[1] ^ drm->keystore.file_hash[1];
+    //drm->keystore.xtea_key[2] ^= sha.hash[2] ^ drm->keystore.file_hash[2];
+    //drm->keystore.xtea_key[3] ^= sha.hash[3] ^ drm->keystore.file_hash[3];
     // (i don't understand what SCEE were trying to accomplish
     // here, intentionally corrupt the key if the hash fails?)
 
@@ -348,33 +370,33 @@ static bool decrypt_keystore(drm_t *drm) {
     // together and used as the XOR key for the final XTEA key
     sha1_init_32(&sha);
     sha1_update_32(&sha, psid_hash, 0x5);
-    sha1_update_32(&sha, &drm->keystore[0x27], 0x5); // 0x9C~0xB0
+    sha1_update_32(&sha, drm->keystore.blank_hash, 0x5); // 0x9C~0xB0
     sha1_end_32(&sha);
     // (unsure whether or not to bswap here already tho)
-    drm->keystore[0x2D] ^= sha.hash[0]; // 0xB4~0xC4
-    drm->keystore[0x2E] ^= sha.hash[1];
-    drm->keystore[0x2F] ^= sha.hash[2];
-    drm->keystore[0x30] ^= sha.hash[3];
+    drm->keystore.xtea_key[0] ^= sha.hash[0]; // 0xB4~0xC4
+    drm->keystore.xtea_key[1] ^= sha.hash[1];
+    drm->keystore.xtea_key[2] ^= sha.hash[2];
+    drm->keystore.xtea_key[3] ^= sha.hash[3];
 
     // wipe PSID from the keystore for datting (incl. from the key)
     // sample files i've gotten, where the files are 100% identical
     // but with different keystores only had this data chunk differ
-    drm->keystore[0x31] = 0x00000000; // 0xC4~0xD8
-    drm->keystore[0x32] = 0x00000000;
-    drm->keystore[0x33] = 0x00000000;
-    drm->keystore[0x34] = 0x00000000;
-    drm->keystore[0x35] = 0x00000000;
+    drm->keystore.psid_hash[0] = 0x00000000; // 0xC4~0xD8
+    drm->keystore.psid_hash[1] = 0x00000000;
+    drm->keystore.psid_hash[2] = 0x00000000;
+    drm->keystore.psid_hash[3] = 0x00000000;
+    drm->keystore.psid_hash[4] = 0x00000000;
     // otherwise if even the DRM key was different, then
     // 0x04~0x5F and 0x84~0x98 SHA-1 were also different
 
     // and update the new keystore hash accordingly
-    hash_keystore(&sha, drm->keystore);
-    sha1_copy(&sha, &drm->keystore[0x18]); // 0x60~0x74
+    hash_keystore(&sha, drm->keystore.raw);
+    sha1_copy(&sha, drm->keystore.ks_hash); // 0x60~0x74
 
-    drm->drm_key[0] = bswap(drm->keystore[0x2D]); // 0xB4~0xC4
-    drm->drm_key[1] = bswap(drm->keystore[0x2E]);
-    drm->drm_key[2] = bswap(drm->keystore[0x2F]);
-    drm->drm_key[3] = bswap(drm->keystore[0x30]);
+    drm->drm_key[0] = bswap(drm->keystore.xtea_key[0]); // 0xB4~0xC4
+    drm->drm_key[1] = bswap(drm->keystore.xtea_key[1]);
+    drm->drm_key[2] = bswap(drm->keystore.xtea_key[2]);
+    drm->drm_key[3] = bswap(drm->keystore.xtea_key[3]);
 
     return true;
 }
@@ -384,20 +406,20 @@ static bool verify_keystore(drm_t *drm) {
     // see decrypt_keystore above for docs
     sha_t sha;
 
-    if (drm->keystore[0x3F] != ID_SDRM || drm->keystore[0x3E] != 0x00FE0601) // || drm->keystore[0x2C] || drm->keystore[0x00]
+    if (drm->keystore.sdrm != ID_SDRM || drm->keystore.version != 0x00FE0601) // || drm->keystore[0x2C] || drm->keystore[0x00]
         return false;
 
-    if (drm->keystore[0x31] || drm->keystore[0x32] || drm->keystore[0x33] || drm->keystore[0x34] || drm->keystore[0x35])
+    if (drm->keystore.psid_hash[0] || drm->keystore.psid_hash[1] || drm->keystore.psid_hash[2] || drm->keystore.psid_hash[3] || drm->keystore.psid_hash[4])
         return false;
 
-    hash_keystore(&sha, drm->keystore);
-    if (!sha1_compare(&sha, &drm->keystore[0x18])) // 0x60~0x74
+    hash_keystore(&sha, drm->keystore.raw);
+    if (!sha1_compare(&sha, drm->keystore.ks_hash)) // 0x60~0x74
         return false;
 
-    drm->drm_key[0] = bswap(drm->keystore[0x2D]); // 0xB4~0xC4
-    drm->drm_key[1] = bswap(drm->keystore[0x2E]);
-    drm->drm_key[2] = bswap(drm->keystore[0x2F]);
-    drm->drm_key[3] = bswap(drm->keystore[0x30]);
+    drm->drm_key[0] = bswap(drm->keystore.xtea_key[0]); // 0xB4~0xC4
+    drm->drm_key[1] = bswap(drm->keystore.xtea_key[1]);
+    drm->drm_key[2] = bswap(drm->keystore.xtea_key[2]);
+    drm->drm_key[3] = bswap(drm->keystore.xtea_key[3]);
 
     print_warn(WARN_PKG_KS_ENCRYPT);
 
@@ -410,38 +432,38 @@ static bool encrypt_keystore(drm_t *drm, const bool strip) {
     uint32_t psid_hash[5] = {0};
     sha_t sha;
 
-    if (!hash_file(&sha, drm->fp, get_filesize(drm->fp) - (strip ? 0x100 : 0x0)))
+    if (!hash_file(&sha, drm->fp, strip))
         return false;
-    sha1_copy(&sha, &drm->keystore[0x21]); // 0x84~0x98
+    sha1_copy(&sha, drm->keystore.file_hash); // 0x84~0x98
 
     if (drm->has_psid) {
         sha1_32(&sha, drm->psid, 0x4);
         sha1_copy(&sha, psid_hash);
         sha1_32(&sha, psid_hash, 0x5);
-        sha1_copy(&sha, &drm->keystore[0x31]); // 0xC4~0xD8
+        sha1_copy(&sha, drm->keystore.psid_hash); // 0xC4~0xD8
     }
 
     sha1_init_32(&sha);
     sha1_update_32(&sha, psid_hash, 0x5);
-    sha1_update_32(&sha, &drm->keystore[0x27], 0x5); // 0x9C~0xB0
+    sha1_update_32(&sha, drm->keystore.blank_hash, 0x5); // 0x9C~0xB0
     sha1_end_32(&sha);
 
-    drm->keystore[0x2D] ^= sha.hash[0]; // 0xB4~0xC4
-    drm->keystore[0x2E] ^= sha.hash[1];
-    drm->keystore[0x2F] ^= sha.hash[2];
-    drm->keystore[0x30] ^= sha.hash[3];
+    drm->keystore.xtea_key[0] ^= sha.hash[0]; // 0xB4~0xC4
+    drm->keystore.xtea_key[1] ^= sha.hash[1];
+    drm->keystore.xtea_key[2] ^= sha.hash[2];
+    drm->keystore.xtea_key[3] ^= sha.hash[3];
 
-    hash_keystore(&sha, drm->keystore);
-    sha1_copy(&sha, &drm->keystore[0x18]); // 0x60~0x74
+    hash_keystore(&sha, drm->keystore.raw);
+    sha1_copy(&sha, drm->keystore.ks_hash); // 0x60~0x74
 
 
     //print_warn(WARN_PKG_KS_ENCRYPT); // printed in verify above
     // the original private key is unlikely to ever be discovered
     // so instead maybe create our own RSA priv/pub key pairs and
     // patch them into keys.edat? requires resigning all DLC then
-    //reverse_keystore(drm->keystore);
-    //rsa_sign(drm->keystore, rsa_priv_exp, rsa_modulus);
-    //reverse_keystore(drm->keystore);
+    //reverse_keystore(drm->keystore.raw);
+    //rsa_sign(drm->keystore.raw, rsa_priv_exp, rsa_modulus);
+    //reverse_keystore(drm->keystore.raw);
 
     return true;
 }

@@ -1,5 +1,5 @@
 // SCEE London Studio PS3 PACKAGE tool
-// Copyright (C) 2024-2026  Edness
+// Copyright (C) 2024-2027  Edness
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU General Public License as published by
@@ -14,9 +14,9 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see https://www.gnu.org/licenses/.
 
-// Written by Edness   2024-07-13 - 2026-07-05
+// Written by Edness   2024-07-13 - 2026-12-25
 
-#define VERSION "v1.4.3"
+#define VERSION "v1.4.4"
 #ifndef BUILDDATE
     // shoudn't be an issue if you're using the provided build scripts
     #error Please pre-define the current date in ISO 8601/RFC 3339
@@ -180,7 +180,7 @@ static bool strip_package(drm_t *drm) {
         print_err(WARN_PKG_BAD_DRM_KS);
         return false;
     }
-    if (!write_keystore(drm->fp, drm->keystore, true))
+    if (!write_keystore(drm->fp, drm->keystore.raw, true))
         return false;
 
     return true;
@@ -209,7 +209,7 @@ static bool dump_package(pkg_t *pkg, drm_t *drm, const path_t *out_path, path_t 
 
     // keystore can only be finalised here because of the file hash
     if (pkg->is_dlc && ((encrypt && !encrypt_keystore(drm, false)) ||
-        !write_keystore(pkg->fp_out, drm->keystore, false)))
+        !write_keystore(pkg->fp_out, drm->keystore.raw, false)))
         goto fail;
 
     fclose(pkg->fp_out);
@@ -445,7 +445,7 @@ static bool read_package(drm_t *drm, FILE *fp_in, path_t *out_path, path_t *base
     pkg.encrypted = (pkg.xor != target_hdr);
 
     // always check for SingStore DLC DRM keystore presence
-    pkg.is_dlc = read_keystore(fp_in, drm->keystore);
+    pkg.is_dlc = read_keystore(fp_in, drm->keystore.raw);
     if (!pkg.is_dlc && drm->has_psid) {
         print_warn(WARN_PKG_BAD_DRM_KS);
         drm->has_psid = false;

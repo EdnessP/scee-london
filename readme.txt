@@ -45,7 +45,7 @@ https://ko-fi.com/edness
 
 == License ==
 SCEE London Studio PS3 PACKAGE tool
-Copyright (C) 2024-2026  Edness
+Copyright (C) 2024-2027  Edness
 
 This program is free software: you can redistribute it and/or modify
 it under the terms of the GNU General Public License as published by
