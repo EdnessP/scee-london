@@ -25,20 +25,21 @@
 typedef union {
     uint32_t raw[KS_CHUNKS];
     struct {
-        uint32_t unk_0x00;          // 0x00~0x04
-        uint32_t unk_0x04[0x17];    // 0x04~0x60
-        uint32_t ks_hash[5];        // 0x60~0x74
-        uint32_t unk_0x74[4];       // 0x74~0x84
-        uint32_t file_hash[5];      // 0x84~0x98
-        uint32_t unk_0x98;          // 0x98~0x9C
-        uint32_t blank_hash[5];     // 0x9C~0xB0
-        uint32_t unk_0xB0;          // 0xB0~0xB4
-        uint32_t xtea_key[4];       // 0xB4~0xC4
-        uint32_t psid_hash[5];      // 0xC4~0xD8
-        uint32_t unk_0xD8[4];       // 0xD8~0xE8
-        uint32_t unk_0xE8[4];       // 0xE8~0xF8
-        uint32_t version;           // 0xF8~0xFC
-        uint32_t sdrm;              // 0xFC~x100
+        uint32_t unk_0x00;      // 0x00~0x04: 00000000 (007F0000 in universal DLC, other values for PKD?) flags/state?
+        uint32_t unk_0x04[23];  // 0x04~0x5F: unk (file hash related?) (only used for <1.00 and starts at 0x02?)
+                                // 0x5F~0x60: 0x14 (XTEA rounds? blank for PKD keystores)
+        uint32_t ks_hash[5];    // 0x60~0x74: wraparound SHA-1 of keystore 0x74~0x60 (0x74~0x100 + 0x00~0x60)
+        uint32_t unk_0x74[4];   // 0x74~0x84: F33964A9 46BD983F 6B1B6306 73E79E0B (accessed before decrypting the actual DLC file?)
+        uint32_t file_hash[5];  // 0x84~0x98: SHA-1 of encrypted file (0x10000 for all, seek +0x3FC00 and read 0x400 until EOF for DLC)
+        uint32_t unk_0x98;      // 0x98~0x9C: 0301FF01, 05010000 for PKD (flags? 1st byte 03/05 is used for some drm state?)
+        uint32_t blank_hash[5]; // 0x9C~0xB0: zero length SHA-1 of some nonexistent companion file?
+        uint32_t unk_0xB0;      // 0xB0~0xB4: 00000000
+        uint32_t xtea_key[4];   // 0xB4~0xC4: encrypted XTEA key
+        uint32_t psid_hash[5];  // 0xC4~0xD8: SHA-1 of the PSID hash (blank for PKD keystores and universal pkg drm)
+        uint32_t unk_0xD8[4];   // 0xD8~0xE8: 5D4C6E15 44015809 AC35AC16 575FC123 (accessed before decrypting the actual PKD file?)
+        uint32_t unk_0xE8[4];   // 0xE8~0xF8: ECD56806 BA777B7F 685A55ED 78114B9A (padding?)
+        uint32_t version;       // 0xF8~0xFC: 00FE0601 (version and size? v01.06, 0xFE not counting first two bytes)
+        uint32_t sdrm;          // 0xFC~x100: SDRM
     };
 } ks_t;
 
@@ -244,7 +245,7 @@ static inline void hash_keystore(sha_t *sha, uint32_t *keystore) {
 
 
 // hashes ~0.5% of the file but in a pretty interesting pattern
-static bool hash_file(sha_t *sha, FILE *fp, bool has_ks) {
+static bool hash_file(sha_t *sha, FILE *fp, const bool has_ks) {
     int64_t hash_size, file_size;
 
     sha1_init_fp(sha);
@@ -307,23 +308,7 @@ static bool decrypt_keystore(drm_t *drm) {
         reverse_keystore(drm->keystore.raw);
     }
 
-    // 0x00~0x04: 00000000 (007F0000 in universal DLC, other values for PKD?) flags/state?
-    // 0x04~0x5F: unk (file hash related?) (only used for <1.00 and starts at 0x02?)
-    // 0x5F~0x60: 0x14 (XTEA rounds? blank for PKD keystores)
-    // 0x60~0x74: wraparound SHA-1 of keystore 0x74~0x60 (0x74~0x100 + 0x00~0x60)
-    // 0x74~0x84: F33964A9 46BD983F 6B1B6306 73E79E0B (accessed before decrypting the actual DLC file?)
-    // 0x84~0x98: SHA-1 of encrypted file (0x10000 for all, seek +0x3FC00 and read 0x400 until EOF for DLC)
-    // 0x98~0x9C: 0301FF01, 05010000 for PKD (flags? 1st byte 03/05 is used for some drm state?)
-    // 0x9C~0xB0: zero length SHA-1 of some nonexistent companion file?
-    // 0xB0~0xB4: 00000000
-    // 0xB4~0xC4: encrypted XTEA key
-    // 0xC4~0xD8: SHA-1 of the PSID hash (blank for PKD keystores and universal pkg drm)
-    // 0xD8~0xE8: 5D4C6E15 44015809 AC35AC16 575FC123 (accessed before decrypting the actual PKD file?)
-    // 0xE8~0xF8: ECD56806 BA777B7F 685A55ED 78114B9A (padding?)
-    // 0xF8~0xFC: 00FE0601 (version and size? v01.06, 0xFE not counting first two bytes)
-    // 0xFC~x100: SDRM
-
-    // is 0x3E keystore version? (v1.06 -512?) the game has code for various versions but only
+    // is 0xF8 keystore version? (v1.06 -512?) the game has code for various versions but only
     // v1.06 is ever used? <1.00 (00xxA000), 1.00 (0100A000), 1.05 (0105FE00), 1.06 (0106FE00)
     if (drm->keystore.sdrm != ID_SDRM || drm->keystore.version != 0x00FE0601) // || drm->keystore[0x2C] || drm->keystore[0x00]
         return false;
